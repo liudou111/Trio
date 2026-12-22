@@ -210,7 +210,7 @@ jobs:
   build:
     name: Build unsigned IPA
     needs: [check_status]
-    runs-on: xcode-27-xlarge
+    runs-on: xcode-27
     permissions:
       contents: read
     env:
