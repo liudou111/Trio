@@ -1,5 +1,9 @@
-name: 4. Build Trio
-run-name: Build Trio (${{ github.ref_name }})
+
+name: 4. Build Trio (Unsigned IPA)
+run-name: Build Trio unsigned IPA (${{ github.ref_name }})
+# Unsigned build variant: no Apple Developer credentials, no Fastlane Match,
+# no code signing, no TestFlight upload. Produces an unsigned Trio-unsigned.ipa
+# artifact that can be signed later with any identity you choose.
 on:
   # No schedule: GitHub disables scheduled build workflows in forks. Start by hand.
   # workflow_call and run_type "weekly" are kept for a future scheduled caller.
@@ -102,9 +106,9 @@ jobs:
               else
                 echo "The GH_PAT secret is valid and can be used to connect to GitHub, but it only provides the following permission scopes: $scopes"
               fi
-              echo "::error::The GH_PAT secret is lacking at least the 'repo' permission scope required to access the Match-Secrets repository. Update the token permissions at https://github.com/settings/tokens (to include the 'repo' and 'workflow' scopes) and try again."
+              echo "::error::The GH_PAT secret is lacking at least the 'repo' permission scope required to sync and build your fork. Update the token permissions at https://github.com/settings/tokens (to include the 'repo' and 'workflow' scopes) and try again."
             else
-              echo "The GH_PAT secret is valid and can be used to connect to GitHub, but it does not provide inspectable scopes. Assuming that the 'repo' and 'workflow' permission scopes required to access the Match-Secrets repository and perform automations are present."
+              echo "The GH_PAT secret is valid and can be used to connect to GitHub, but it does not provide inspectable scopes. Assuming that the 'repo' and 'workflow' permission scopes required to sync and build your fork are present."
               echo "has_permission=true" >> $GITHUB_OUTPUT
             fi
           fi
@@ -112,32 +116,6 @@ jobs:
           # Exit unsuccessfully if secret validation failed.
           if [ $failed ]; then
             exit 2
-          fi
-
-      - name: Validate Match-Secrets
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-        run: |
-          # Ensure that gh exit codes are handled when output is piped.
-          set -o pipefail
-
-          # If a Match-Secrets repository does not exist, attempt to create one.
-          if ! visibility=$(gh repo view ${{ github.repository_owner }}/Match-Secrets --json visibility | jq --raw-output '.visibility | ascii_downcase'); then
-            echo "A '${{ github.repository_owner }}/Match-Secrets' repository could not be found using the GH_PAT secret. Attempting to create one..."
-
-            # Create a private Match-Secrets repository and verify that it exists and that it is private.
-            if gh repo create ${{ github.repository_owner }}/Match-Secrets --private >/dev/null && [ "$(gh repo view ${{ github.repository_owner }}/Match-Secrets --json visibility | jq --raw-output '.visibility | ascii_downcase')" == "private" ]; then
-              echo "Created a private '${{ github.repository_owner }}/Match-Secrets' repository."
-            else
-              echo "::error::Unable to create a private '${{ github.repository_owner }}/Match-Secrets' repository. Create a private 'Match-Secrets' repository manually and try again. If a private 'Match-Secrets' repository already exists, verify that the token permissions of the GH_PAT are set correctly (or update them) at https://github.com/settings/tokens and try again."
-              exit 2
-            fi
-          # Otherwise, if a Match-Secrets repository exists, but it is public, fail.
-          elif [[ "$visibility" == "public" ]]; then
-            echo "::error::A '${{ github.repository_owner }}/Match-Secrets' repository was found, but it is public. Change the repository visibility to private (or delete it) and try again. If necessary, a private repository will be created for you."
-            exit 2
-          else
-            echo "Found a private '${{ github.repository_owner }}/Match-Secrets' repository to use."
           fi
 
       - name: Checkout target repo
@@ -226,22 +204,17 @@ jobs:
           # "cancelled" rather than completing successfully first.
           sleep 300
 
-  # Builds Trio on one macOS runner. Certificates are only checked and renewed if the build fails on them.
+  # Builds an unsigned Trio IPA on one macOS runner. No signing identity,
+  # provisioning profile, Fastlane Match or App Store Connect access is needed.
   build:
-    name: Build
+    name: Build unsigned IPA
     needs: [check_status]
     runs-on: xcode-27
     permissions:
       contents: write
-    outputs:
-      stage: ${{ steps.after_build.outputs.stage }}
     env:
       TEAMID: ${{ secrets.TEAMID }}
       GH_PAT: ${{ secrets.GH_PAT }}
-      FASTLANE_KEY_ID: ${{ secrets.FASTLANE_KEY_ID }}
-      FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
-      FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
-      MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
     if:
       | # weekly: only once a month or when new commits are found
       inputs.run_type != 'weekly' ||
@@ -288,6 +261,15 @@ jobs:
           # Several patches may be added per submodule.
           # Adding comments (#) is strongly recommended to easily tell the individual patches apart.
 
+      - name: Configure Development Team
+        run: |
+          # ConfigOverride.xcconfig is gitignored and included by Config.xcconfig.
+          # A nonempty DEVELOPMENT_TEAM keeps BUNDLE_IDENTIFIER and the App Group
+          # well-formed even when no Apple Developer account is available.
+          TEAM="${TEAMID:-UNSIGNED}"
+          echo "DEVELOPMENT_TEAM = $TEAM" > ConfigOverride.xcconfig
+          echo "Building with DEVELOPMENT_TEAM=$TEAM"
+
       # Optional: silence the startup warning shown on builds made from a branch other
       # than main. Off unless you deliberately set the repository variable
       # DEV_BRANCH_WARNING_DISABLED to true (Settings > Secrets and variables > Actions
@@ -302,110 +284,44 @@ jobs:
           echo 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEV_BRANCH_WARNING_DISABLED' >> ConfigOverride.xcconfig
           echo "::warning::Development branch warning disabled for this build."
 
-      # Patch Fastlane Match to not print tables
-      - name: Patch Match Tables
+      # Compile with code signing completely disabled (no identity, no profile).
+      # `build` is used instead of `archive` to avoid archive-time signing checks;
+      # the Trio scheme still embeds the Watch App, Live Activity and extensions.
+      - name: Build unsigned app
         run: |
-          TABLE_PRINTER_PATH=$(ruby -e 'puts Gem::Specification.find_by_name("fastlane").gem_dir')/match/lib/match/table_printer.rb
-          if [ -f "$TABLE_PRINTER_PATH" ]; then
-            sed -i "" "/puts(Terminal::Table.new(params))/d" "$TABLE_PRINTER_PATH"
-          else
-            echo "table_printer.rb not found"
+          mkdir -p buildlog artifacts Payload
+          set -o pipefail
+          xcodebuild \
+            -workspace Trio.xcworkspace \
+            -scheme Trio \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build 2>&1 | tee buildlog/xcodebuild.log
+
+      # Wrap the .app in a standard IPA container. An unsigned IPA cannot be
+      # installed on iOS directly; re-sign it with your own identity first.
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/Trio.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::Expected app bundle not found at $APP_PATH"
             exit 1
           fi
-
-      # Install project dependencies
-      - name: Install Project Dependencies
-        run: bundle install
-
-      # Sync the GitHub runner clock with the Windows time server (workaround as suggested in https://github.com/actions/runner/issues/2996)
-      - name: Sync clock
-        run: sudo sntp -sS time.windows.com
-
-      - name: Nuke certificates (FORCE_NUKE_CERTS)
-        if: vars.FORCE_NUKE_CERTS == 'true'
-        run: |
-          echo "::warning::‼️ Nuking of certificates was forced because the repository variable FORCE_NUKE_CERTS is set to 'true'."
-          bundle exec fastlane nuke_certs
-          bundle exec fastlane certs
-          echo "::warning::⚠️ All Distribution certificates and TestFlight profiles have been revoked and recreated."
-          echo "::warning::❗️ If you have other apps being distributed by GitHub Actions / Fastlane / TestFlight that does not renew certificates automatically, please run the '3. Create Certificates' workflow for each of these apps to allow these apps to be built."
-          echo "::warning::✅ But don't worry about your existing TestFlight builds, they will keep working!"
-
-      # Build signed Trio IPA file
-      - name: Fastlane Build & Archive
-        id: build
-        continue-on-error: true
-        run: bundle exec fastlane build_trio
-
-      # stage "match": run certs, nuke only if no valid certificate is left.
-      # stage "compile": fix only an expired or missing certificate.
-      - name: Check certificates after a failed build
-        id: after_build
-        if: steps.build.outcome == 'failure'
-        env:
-          ENABLE_NUKE_CERTS: ${{ vars.ENABLE_NUKE_CERTS }}
-        run: |
-          stage=$(cat fastlane/build_stage.txt 2>/dev/null | tr -d '\r\n')
-          stage=${stage:-unknown}
-          echo "stage=$stage" >> "$GITHUB_OUTPUT"
-          if [ "$stage" != "match" ] && [ "$stage" != "compile" ]; then
-            echo "::error::❌ The build failed before reaching the certificate step (stage: $stage). See the \"Fastlane Build & Archive\" step for details."
-            exit 1
+          rm -rf Payload
+          mkdir -p Payload artifacts
+          cp -R "$APP_PATH" Payload/
+          zip -qry artifacts/Trio-unsigned.ipa Payload
+          if compgen -G "build/Build/Products/Release-iphoneos/*.dSYM" > /dev/null; then
+            (cd build/Build/Products/Release-iphoneos && zip -qry "$GITHUB_WORKSPACE/artifacts/dSYM.zip" *.dSYM)
           fi
-
-          check_expiry() {
-            rm -f fastlane/new_certificate_needed.txt
-            bundle exec fastlane check_and_renew_certificates
-            cert_status=$(cat fastlane/new_certificate_needed.txt 2>/dev/null | tr -d '\r\n')
-          }
-
-          nuke_and_recreate() {
-            enable_nuke=$(echo "$ENABLE_NUKE_CERTS" | tr '[:upper:]' '[:lower:]')
-            if [ "$enable_nuke" != "true" ]; then
-              echo "::error::❌ No valid distribution certificate found. Automated renewal of certificates was skipped because the repository variable ENABLE_NUKE_CERTS is not set to 'true'."
-              exit 1
-            fi
-            bundle exec fastlane nuke_certs
-            bundle exec fastlane certs
-            echo "::warning::⚠️ All Distribution certificates and TestFlight profiles have been revoked and recreated."
-            echo "::warning::❗️ If you have other apps being distributed by GitHub Actions / Fastlane / TestFlight that does not renew certificates automatically, please run the '3. Create Certificates' workflow for each of these apps to allow these apps to be built."
-            echo "::warning::✅ But don't worry about your existing TestFlight builds, they will keep working!"
-          }
-
-          if [ "$stage" = "compile" ]; then
-            check_expiry
-            if [ "$cert_status" != "true" ]; then
-              echo "::error::❌ The build failed, and the Distribution certificate is valid. See the \"Fastlane Build & Archive\" step for details."
-              exit 1
-            fi
-            nuke_and_recreate
-            exit 0
-          fi
-
-          echo "The build could not get its certificate or profiles. Creating or updating them..."
-          if bundle exec fastlane certs; then
-            certs_failed=false
-          else
-            certs_failed=true
-          fi
-          check_expiry
-          if [ "$cert_status" = "true" ]; then
-            nuke_and_recreate
-          elif [ "$certs_failed" = "true" ]; then
-            echo "::error::❌ Fastlane Match could not use the Distribution certificate in your Match-Secrets repository, and automated renewal will not run because another valid certificate exists. Delete https://github.com/${{ github.repository_owner }}/Match-Secrets and run action again: https://loopkit.github.io/loopdocs/browser/bb-errors/#delete-match-secrets"
-            exit 1
-          else
-            echo "::notice::The Distribution certificate and profiles are in place. Building again."
-          fi
-
-      - name: Build again after fixing certificates
-        id: rebuild
-        if: steps.build.outcome == 'failure'
-        run: bundle exec fastlane build_trio
-
-      # Upload to TestFlight
-      - name: Fastlane upload to TestFlight
-        run: bundle exec fastlane release
+          echo "IPA SHA256: $(shasum -a 256 artifacts/Trio-unsigned.ipa | awk '{print $1}')" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh artifacts/
 
       # Upload Build artifacts
       - name: Upload build log, IPA and Symbol artifacts
@@ -417,18 +333,19 @@ jobs:
             artifacts
             buildlog
 
-  validate:
-    name: Validate secrets after a failed build
-    needs: build
-    if: failure() && needs.build.outputs.stage == 'setup'
-    uses: ./.github/workflows/validate_secrets.yml
-    secrets: inherit
-
   missing_runner:
     name: Explain a missing runner
-    needs: [build, validate]
+    needs: [build]
     if: always() && (contains(needs.*.result, 'abandoned') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure'))
     runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+    env:
+      # The composite action calls `gh`, which requires GH_TOKEN to be set in
+      # the environment. Use the built-in token so diagnostics still work when
+      # GH_PAT is unset or lacks permission to read Actions runs.
+      GH_TOKEN: ${{ github.token }}
     steps:
       - name: Checkout the explanation action
         uses: actions/checkout@v5
@@ -438,4 +355,4 @@ jobs:
       - name: Explain a missing runner
         uses: ./.github/actions/explain-missing-runner
         with:
-          token: ${{ secrets.GH_PAT }}
+          token: ${{ github.token }}
