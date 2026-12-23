@@ -1,0 +1,81 @@
+# Build an unsigned Trio IPA without Apple Developer credentials, Match or
+# TestFlight. Start a build manually in Codemagic (no triggering block, so
+# pushes do not consume free build minutes).
+#
+# The resulting IPA is unsigned; re-sign it with AltStore / Sideloadly /
+# 爱思助手 using your own Apple ID before installing on iOS.
+
+workflows:
+  trio-unsigned-ipa:
+    name: Build Trio unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: 27.3
+      vars:
+        TEAMID: UNSIGNED
+    scripts:
+      - name: Show Xcode version
+        script: xcodebuild -version
+
+      - name: Checkout submodules
+        script: git submodule update --init --recursive
+
+      - name: Apply local patches
+        script: |
+          if ls ./patches/* >/dev/null 2>&1; then
+            git apply ./patches/* --allow-empty -v --whitespace=fix
+          fi
+
+      - name: Configure Development Team
+        script: |
+          # ConfigOverride.xcconfig is gitignored and included by Config.xcconfig.
+          # A nonempty DEVELOPMENT_TEAM keeps BUNDLE_IDENTIFIER and the App Group
+          # well-formed even when no Apple Developer account is available.
+          echo "DEVELOPMENT_TEAM = ${TEAMID}" > ConfigOverride.xcconfig
+          echo "Building with DEVELOPMENT_TEAM=${TEAMID}"
+
+          # Optional: uncomment to silence the development-branch startup warning
+          # for forks/redistributions that always build from their own branch.
+          # echo 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEV_BRANCH_WARNING_DISABLED' >> ConfigOverride.xcconfig
+
+      # Compile with code signing completely disabled (no identity, no profile).
+      - name: Build unsigned app
+        script: |
+          mkdir -p buildlog artifacts Payload
+          set -o pipefail
+          xcodebuild \
+            -workspace Trio.xcworkspace \
+            -scheme Trio \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build 2>&1 | tee buildlog/xcodebuild.log
+
+      # Wrap the .app in a standard IPA container.
+      - name: Package unsigned IPA
+        script: |
+          set -euo pipefail
+          APP_PATH="build/Build/Products/Release-iphoneos/Trio.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Expected app bundle not found at $APP_PATH"
+            exit 1
+          fi
+          rm -rf Payload
+          mkdir -p Payload artifacts
+          cp -R "$APP_PATH" Payload/
+          zip -qry artifacts/Trio-unsigned.ipa Payload
+          if compgen -G "build/Build/Products/Release-iphoneos/*.dSYM" > /dev/null; then
+            (cd build/Build/Products/Release-iphoneos && zip -qry "$CM_BUILD_DIR/artifacts/dSYM.zip" *.dSYM)
+          fi
+          echo "IPA SHA256: $(shasum -a 256 artifacts/Trio-unsigned.ipa | awk '{print $1}')"
+          ls -lh artifacts/
+
+    artifacts:
+      - artifacts/Trio-unsigned.ipa
+      - artifacts/dSYM.zip
+      - buildlog/xcodebuild.log
