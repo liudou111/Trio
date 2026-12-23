@@ -302,8 +302,17 @@ jobs:
       # Compile with code signing completely disabled (no identity, no profile).
       # `build` is used instead of `archive` to avoid archive-time signing checks;
       # the Trio scheme still embeds the Watch App, Live Activity and extensions.
+      # Trio.xcscheme sets enableThreadSanitizer="YES", which Xcode 27.3 applies
+      # even to Release device builds where TSan is unsupported. Command-line
+      # build settings cannot override it, so flip it in this ephemeral checkout.
       - name: Build unsigned app
         run: |
+          set -e
+          SCHEME="Trio.xcodeproj/xcshareddata/xcschemes/Trio.xcscheme"
+          if [ -f "$SCHEME" ]; then
+            sed -i '' 's/enableThreadSanitizer = "YES"/enableThreadSanitizer = "NO"/g' "$SCHEME"
+            grep -n "enableThreadSanitizer" "$SCHEME" || true
+          fi
           mkdir -p buildlog artifacts Payload
           set -o pipefail
           xcodebuild \

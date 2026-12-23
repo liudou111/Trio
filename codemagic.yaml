@@ -40,10 +40,18 @@ workflows:
           # echo 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEV_BRANCH_WARNING_DISABLED' >> ConfigOverride.xcconfig
 
       # Compile with code signing completely disabled (no identity, no profile).
-      # Trio.xcscheme sets enableThreadSanitizer="YES" on its LaunchAction;
-      # TSan is unsupported for iOS/watchOS device builds, so override it here.
+      # Trio.xcscheme sets enableThreadSanitizer="YES" on its LaunchAction, which
+      # Xcode 27.3 applies even to Release device builds where TSan is unsupported.
+      # Command-line build settings cannot override the scheme's diagnostics flag,
+      # so flip it in this ephemeral checkout only (tracked files stay untouched).
       - name: Build unsigned app
         script: |
+          set -e
+          SCHEME="Trio.xcodeproj/xcshareddata/xcschemes/Trio.xcscheme"
+          if [ -f "$SCHEME" ]; then
+            sed -i '' 's/enableThreadSanitizer = "YES"/enableThreadSanitizer = "NO"/g' "$SCHEME"
+            grep -n "enableThreadSanitizer" "$SCHEME" || true
+          fi
           mkdir -p buildlog artifacts Payload
           set -o pipefail
           xcodebuild \
