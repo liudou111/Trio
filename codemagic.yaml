@@ -40,6 +40,8 @@ workflows:
           # echo 'SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) DEV_BRANCH_WARNING_DISABLED' >> ConfigOverride.xcconfig
 
       # Compile with code signing completely disabled (no identity, no profile).
+      # Trio.xcscheme sets enableThreadSanitizer="YES" on its LaunchAction;
+      # TSan is unsupported for iOS/watchOS device builds, so override it here.
       - name: Build unsigned app
         script: |
           mkdir -p buildlog artifacts Payload
@@ -54,6 +56,9 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             PROVISIONING_PROFILE_SPECIFIER="" \
+            ENABLE_THREAD_SANITIZATION=NO \
+            ENABLE_ADDRESS_SANITIZER=NO \
+            ENABLE_UNDEFINED_BEHAVIOR_SANITIZER=NO \
             build 2>&1 | tee buildlog/xcodebuild.log
 
       # Wrap the .app in a standard IPA container.
