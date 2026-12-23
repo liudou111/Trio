@@ -210,7 +210,7 @@ jobs:
   build:
     name: Build unsigned IPA
     needs: [check_status]
-    runs-on: xcode-27
+    runs-on: macos-26
     permissions:
       contents: read
     env:
@@ -221,8 +221,13 @@ jobs:
         (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
         (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' )
     steps:
+      # macos-26 ships Xcode 26.x; /Applications/Xcode.app points to the image's
+      # default Xcode. Using the symlink also works if runs-on is switched back
+      # to xcode-27 (where Xcode.app points to Xcode 27).
       - name: Select Xcode version
-        run: "sudo xcode-select --switch /Applications/Xcode_27.0.app/Contents/Developer"
+        run: |
+          sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
       
       - name: Checkout Repo for building
         uses: actions/checkout@v5
