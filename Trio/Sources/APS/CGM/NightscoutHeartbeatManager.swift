@@ -102,6 +102,35 @@ final class NightscoutHeartbeatManager {
         _ = fireHeartbeat()
     }
 
+    /// Manual heartbeat from the Nightscout CGM settings screen.
+    /// Bypasses the automatic throttle so the user gets an immediate fetch.
+    func handleManualHeartbeat() {
+        if !isEnabled {
+            setEnabled(true)
+        }
+        let now = Date()
+        stateLock.lock()
+        lastFireDate = now
+        stateLock.unlock()
+
+        let backgroundTaskID = startBackgroundTask(withName: "Nightscout manual heartbeat fetch")
+        DispatchQueue.main.asyncAfter(deadline: .now() + completionTimeout) {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        }
+        triggerWhenReady()
+        debug(.cgm, "Nightscout manual heartbeat triggered")
+    }
+
+    var lastHeartbeatDate: Date? {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return lastFireDate
+    }
+
+    var heartbeatEnabled: Bool {
+        isEnabled
+    }
+
     @discardableResult
     private func fireHeartbeat() -> Bool {
         let now = Date()

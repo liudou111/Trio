@@ -15,6 +15,8 @@ extension CGMSettings {
         @Environment(\.presentationMode) var presentationMode
 
         @State private var shouldDisplayDeletionConfirmation: Bool = false
+        @State private var heartbeatEnabled: Bool = false
+        @State private var lastHeartbeatAt: Date?
 
         // Simulator settings
         @State private var centerValue: Double = UserDefaults.standard.double(forKey: "GlucoseSimulator_CenterValue")
@@ -137,6 +139,10 @@ extension CGMSettings {
                     if cgmCurrent.type == .simulator {
                         initializeSimulatorSettings()
                     }
+                    if cgmCurrent.type == .nightscout {
+                        heartbeatEnabled = NightscoutHeartbeatManager.shared.heartbeatEnabled
+                        lastHeartbeatAt = NightscoutHeartbeatManager.shared.lastHeartbeatDate
+                    }
                 }
             }
         }
@@ -159,7 +165,8 @@ extension CGMSettings {
                     header: Text("Configuration"),
                     content: {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("CGM is not used as heartbeat.").padding(.top)
+                            Text("Nightscout CGM uses background heartbeat to wake Trio for closed loop.")
+                                .padding(.top)
 
                             Text(
                                 state.url == nil ?
@@ -177,6 +184,39 @@ extension CGMSettings {
                         )
                     }
                 ).listRowBackground(Color.chart)
+
+                Section(
+                    header: Text("Heartbeat"),
+                    footer: Text(
+                        "A heartbeat wakes Trio to fetch the latest Nightscout glucose reading and run a loop cycle. In the background it is driven by the pump BLE heartbeat, with silent push and background tasks as fallback."
+                    )
+                ) {
+                    Button {
+                        NightscoutHeartbeatManager.shared.handleManualHeartbeat()
+                        heartbeatEnabled = NightscoutHeartbeatManager.shared.heartbeatEnabled
+                        lastHeartbeatAt = NightscoutHeartbeatManager.shared.lastHeartbeatDate
+                    } label: {
+                        Label("Trigger Heartbeat Now", systemImage: "bolt.heart.fill")
+                            .font(.title3)
+                            .padding()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .buttonStyle(.bordered)
+
+                    Toggle("Background Heartbeat", isOn: $heartbeatEnabled)
+                        .onChange(of: heartbeatEnabled) { _, newValue in
+                            NightscoutHeartbeatManager.shared.setEnabled(newValue)
+                        }
+
+                    if let lastHeartbeatAt {
+                        HStack {
+                            Text("Last Heartbeat")
+                            Spacer()
+                            Text(lastHeartbeatAt.formatted(date: .omitted, time: .shortened))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }.listRowBackground(Color.chart)
 
                 if let url = state.url {
                     Section {
