@@ -134,14 +134,14 @@ final class NightscoutHeartbeatManager {
         // populated the resolver. Wait for initialization, then fire once.
         guard !waitingForInitialization else { return }
         waitingForInitialization = true
-        NotificationCenter.default.addObserver(
+        Foundation.NotificationCenter.default.addObserver(
             forName: .initializationCompleted,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             guard let self = self else { return }
             self.waitingForInitialization = false
-            NotificationCenter.default.removeObserver(
+            Foundation.NotificationCenter.default.removeObserver(
                 self,
                 name: .initializationCompleted,
                 object: nil
