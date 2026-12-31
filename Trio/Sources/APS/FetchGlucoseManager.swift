@@ -9,6 +9,8 @@ import UIKit
 
 protocol FetchGlucoseManager: SourceInfoProvider {
     func updateGlucoseSource(cgmGlucoseSourceType: CGMType, cgmGlucosePluginId: String, newManager: CGMManagerUI?)
+    /// Wakes the glucose polling chain from a background heartbeat source.
+    func triggerHeartbeat()
     func deleteGlucoseSource() async
     func removeCalibrations()
     func newGlucoseFromCgmManager(newGlucose: [BloodGlucose])
@@ -35,6 +37,9 @@ extension FetchGlucoseManager {
     func updateGlucoseSource(cgmGlucoseSourceType: CGMType, cgmGlucosePluginId: String) {
         updateGlucoseSource(cgmGlucoseSourceType: cgmGlucoseSourceType, cgmGlucosePluginId: cgmGlucosePluginId, newManager: nil)
     }
+
+    /// Default no-op for test doubles; BaseFetchGlucoseManager overrides this.
+    func triggerHeartbeat() {}
 }
 
 final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
@@ -94,6 +99,10 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
         )
         shouldSmoothGlucose = settingsManager.settings.smoothGlucose
         subscribe()
+    }
+
+    func triggerHeartbeat() {
+        timer.fire()
     }
 
     /// The function used to start the timer sync - Function of the variable defined in config
@@ -296,6 +305,8 @@ final class BaseFetchGlucoseManager: FetchGlucoseManager, Injectable {
         // Only an active plugin CGM with its own BLE connection can wake the app; otherwise the pump must heartbeat
         let cgmProvidesHeartbeat = cgmGlucoseSourceType == .plugin && (cgmManager?.providesBLEHeartbeat ?? false)
         deviceDataManager.updateCGMHeartbeatCapability(providesBLEHeartbeat: cgmProvidesHeartbeat)
+
+        NightscoutHeartbeatManager.shared.setEnabled(cgmGlucoseSourceType == .nightscout)
     }
 
     /// Upload cgmManager from raw value

@@ -1,3 +1,4 @@
+import BackgroundTasks
 import SwiftUI
 import UIKit
 import UserNotifications
@@ -19,6 +20,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNoti
         let crashReportingEnabled: Bool = PropertyPersistentFlags.shared.crashlyticsSharingEnabled ?? true
         CrashReportingGate.configureAtLaunch(enabled: crashReportingEnabled)
 
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: NightscoutHeartbeatManager.taskIdentifier,
+            using: nil
+        ) { task in
+            NightscoutHeartbeatManager.shared.handle(task: task)
+        }
+
         return true
     }
 
@@ -36,6 +44,13 @@ class AppDelegate: NSObject, UIApplicationDelegate, ObservableObject, UNUserNoti
         fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
     ) {
         debug(.remote, "Received remote notification")
+
+        // Silent heartbeat sent by the Nightscout relay on a new SGV.
+        if let heartbeat = userInfo["nightscoutHeartbeat"] as? Bool, heartbeat {
+            NightscoutHeartbeatManager.shared.handleRemoteHeartbeat()
+            completionHandler(.newData)
+            return
+        }
 
         do {
             let jsonData = try JSONSerialization.data(withJSONObject: userInfo)
