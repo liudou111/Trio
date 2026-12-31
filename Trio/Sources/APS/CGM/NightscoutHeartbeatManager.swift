@@ -4,12 +4,14 @@ import UIKit
 
 /// Background wake source for cloud CGM sources such as a Nightscout relay.
 ///
-/// Trio's built-in BLE heartbeat is only created by AppGroupSource (xDrip4iOS),
-/// so a Nightscout-only setup has no wake source once the app is suspended.
-/// This manager schedules a periodic BGProcessingTask and also accepts a silent
-/// push from the Nightscout relay. Both paths call
-/// `FetchGlucoseManager.triggerHeartbeat()`, which reuses the existing
-/// fetch -> store -> pump heartbeat -> loop pipeline.
+/// Trio's built-in BLE heartbeat used by AppGroupSource (xDrip4iOS) does not
+/// exist for a Nightscout-only setup. Three wake sources are merged here:
+///   1. Pump BLE heartbeat (primary, reliable, no server required)
+///   2. Silent APNs push from the Nightscout relay
+///   3. BGProcessingTask as a fallback
+///
+/// All of them call `FetchGlucoseManager.triggerHeartbeat()`, which reuses the
+/// existing fetch -> store -> pump heartbeat -> loop pipeline.
 final class NightscoutHeartbeatManager {
     static let shared = NightscoutHeartbeatManager()
 
@@ -19,11 +21,16 @@ final class NightscoutHeartbeatManager {
     /// Requested earliest begin date. iOS does not guarantee exact timing.
     private let requestedInterval: TimeInterval = 5 * 60
 
-    /// Bounded window for the Combine fetch pipeline to finish inside a BGTask.
+    /// Bounded window for the Combine fetch pipeline to finish in background.
     private let completionTimeout: TimeInterval = 20
+
+    /// Avoids duplicate fetches when pump BLE, silent push and BGTask coincide.
+    private let minimumFireInterval: TimeInterval = 45
 
     private let stateLock = NSLock()
     private var enabled = false
+    private var lastFireDate: Date?
+    private var waitingForInitialization = false
 
     private init() {}
 
@@ -57,12 +64,10 @@ final class NightscoutHeartbeatManager {
 
     /// Called by the BGTask registration in AppDelegate.
     func handle(task: BGTask) {
-        let taskID = startBackgroundTask(withName: "Nightscout heartbeat")
         let state = CompletionState()
 
         let finish: (Bool) -> Void = { [weak self] success in
             state.finishOnce {
-                UIApplication.shared.endBackgroundTask(taskID)
                 task.setTaskCompleted(success: success)
                 self?.scheduleNext()
             }
@@ -72,9 +77,11 @@ final class NightscoutHeartbeatManager {
             finish(false)
         }
 
-        fireHeartbeat()
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + completionTimeout) {
+        if fireHeartbeat() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + completionTimeout) {
+                finish(true)
+            }
+        } else {
             finish(true)
         }
     }
@@ -82,12 +89,65 @@ final class NightscoutHeartbeatManager {
     /// Called by AppDelegate when the Nightscout relay sends a silent push.
     func handleRemoteHeartbeat() {
         guard isEnabled else { return }
-        fireHeartbeat()
-        scheduleNext()
+        if fireHeartbeat() {
+            scheduleNext()
+        }
     }
 
-    private func fireHeartbeat() {
-        TrioApp.resolver.resolve(FetchGlucoseManager.self)?.triggerHeartbeat()
+    /// Called by BaseDeviceDataManager.pumpManagerBLEHeartbeatDidFire.
+    /// The pump's BLE heartbeat wakes iOS via the bluetooth-central background
+    /// mode, so this is the primary wake source for a Nightscout-only loop.
+    func handlePumpHeartbeat() {
+        guard isEnabled else { return }
+        _ = fireHeartbeat()
+    }
+
+    @discardableResult
+    private func fireHeartbeat() -> Bool {
+        let now = Date()
+        stateLock.lock()
+        if let last = lastFireDate, now.timeIntervalSince(last) < minimumFireInterval {
+            stateLock.unlock()
+            debug(.cgm, "Nightscout heartbeat throttled")
+            return false
+        }
+        lastFireDate = now
+        stateLock.unlock()
+
+        // Keep the process alive while the async Combine fetch pipeline runs.
+        let backgroundTaskID = startBackgroundTask(withName: "Nightscout heartbeat fetch")
+        DispatchQueue.main.asyncAfter(deadline: .now() + completionTimeout) {
+            UIApplication.shared.endBackgroundTask(backgroundTaskID)
+        }
+
+        triggerWhenReady()
+        return true
+    }
+
+    private func triggerWhenReady() {
+        if let manager = TrioApp.resolver.resolve(FetchGlucoseManager.self) {
+            manager.triggerHeartbeat()
+            return
+        }
+
+        // A silent push or BGTask can wake the app before loadServices() has
+        // populated the resolver. Wait for initialization, then fire once.
+        guard !waitingForInitialization else { return }
+        waitingForInitialization = true
+        NotificationCenter.default.addObserver(
+            forName: .initializationCompleted,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            guard let self = self else { return }
+            self.waitingForInitialization = false
+            NotificationCenter.default.removeObserver(
+                self,
+                name: .initializationCompleted,
+                object: nil
+            )
+            TrioApp.resolver.resolve(FetchGlucoseManager.self)?.triggerHeartbeat()
+        }
     }
 
     private var isEnabled: Bool {

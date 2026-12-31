@@ -400,9 +400,12 @@ extension BaseDeviceDataManager: PumpManagerDelegate {
         pumpName.send(pumpManager.localizedTitle)
     }
 
-    /// heartbeat with pump occurs some issues in the backgroundtask - so never used
+    /// Pump BLE heartbeat is the only reliable iOS background wake source for
+    /// cloud CGM relays (Nightscout), so drive the glucose fetch from it.
+    /// NightscoutHeartbeatManager ignores the call for other glucose sources.
     func pumpManagerBLEHeartbeatDidFire(_: PumpManager) {
         debug(.pump, "Pump BLE heartbeat fired")
+        NightscoutHeartbeatManager.shared.handlePumpHeartbeat()
     }
 
     func pumpManagerMustProvideBLEHeartbeat(_: PumpManager) -> Bool {
